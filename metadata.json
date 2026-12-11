@@ -1,0 +1,6 @@
+{
+  "name": "BBMA Pro",
+  "description": "Real-time BBMA Oma Ally Forex & Gold signal scanner with Signal History analytics, 24/7 background monitoring, and interactive trading education.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
