@@ -489,11 +489,21 @@ private fun ActiveSignalCard(
                     direction = scan.direction,
                     onTooltipClick = onTooltipClick
                 )
-                Text(
-                    text = "Update ${timeFormat.format(Date(scan.fetchedAtMillis))}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    if (scan.validityScore > 0) {
+                        Text(
+                            text = "Validitas ${scan.validityScore}%",
+                            style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                            color = if (scan.validityScore >= 80) BullishEmerald else WaitAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Close • ${timeFormat.format(Date(scan.candleTimestampSec * 1000L))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Text(
@@ -501,6 +511,61 @@ private fun ActiveSignalCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            if (scan.reentryZoneLow != null && scan.reentryZoneHigh != null && scan.setupType != BbmaSetupType.WAIT) {
+                Surface(
+                    color = accent.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Zona Re-entry LWMA 5/10",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${scan.pair.formatPrice(scan.reentryZoneLow)} – ${scan.pair.formatPrice(scan.reentryZoneHigh)}",
+                            style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.labelLarge.fontSize),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            scan.mtfValidation?.let { mtf ->
+                val mtfColor = if (mtf.isConfirmed) BullishEmerald else WaitAmber
+                Surface(
+                    color = mtfColor.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(mtfColor, CircleShape)
+                        )
+                        Text(
+                            text = "MTF ${mtf.lowerTimeframe.code}: ${mtf.detail}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
 
             if (scan.setupType != BbmaSetupType.WAIT && scan.riskReward > 0.0) {
                 Row(

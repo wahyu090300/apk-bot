@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,11 +21,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,12 +58,13 @@ import com.example.model.MarketPair
 import com.example.model.PerformanceStats
 import com.example.model.SignalDirection
 import com.example.model.SignalOutcome
+import com.example.model.Timeframe
 import com.example.ui.components.SetupTooltipBadge
 import com.example.ui.theme.BearishCoral
 import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.MonoPriceStyle
 import com.example.ui.theme.WaitAmber
-import com.example.ui.viewmodel.HistoryFilterState
+import com.example.ui.viewmodel.HistoryUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,9 +73,13 @@ import java.util.Locale
 fun HistoryScreen(
     signals: List<SignalEntity>,
     stats: PerformanceStats,
-    filter: HistoryFilterState,
+    uiState: HistoryUiState,
+    selectedPair: MarketPair,
+    selectedTimeframe: Timeframe,
     onOutcomeFilterChange: (SignalOutcome?) -> Unit,
     onPairFilterChange: (MarketPair?) -> Unit,
+    onEvaluatePending: () -> Unit,
+    onRunBacktest: (MarketPair, Timeframe) -> Unit,
     onUpdateOutcome: (Long, SignalOutcome) -> Unit,
     onDeleteSignal: (Long) -> Unit,
     onClearAll: () -> Unit,
@@ -108,7 +117,32 @@ fun HistoryScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            PerformanceSummaryCard(stats = stats)
+            PerformanceSummaryCard(
+                stats = stats,
+                uiState = uiState,
+                targetPair = uiState.pairFilter ?: selectedPair,
+                targetTimeframe = selectedTimeframe,
+                onEvaluatePending = onEvaluatePending,
+                onRunBacktest = onRunBacktest
+            )
+        }
+
+        item {
+            AnimatedVisibility(visible = uiState.statusBanner != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = uiState.statusBanner.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
 
         item {
@@ -143,20 +177,25 @@ fun HistoryScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
-                            selected = filter.outcomeFilter == null,
+                            selected = uiState.outcomeFilter == null,
                             onClick = { onOutcomeFilterChange(null) },
                             label = { Text("Semua (${stats.totalSignals})") }
                         )
                     }
                     items(SignalOutcome.entries) { outcome ->
+                        val chipLabel = when (outcome) {
+                            SignalOutcome.TP -> "TP (${stats.tpCount})"
+                            SignalOutcome.SL -> "SL (${stats.slCount})"
+                            SignalOutcome.WAIT -> "Open (${stats.openCount})"
+                        }
                         FilterChip(
-                            selected = filter.outcomeFilter == outcome,
+                            selected = uiState.outcomeFilter == outcome,
                             onClick = {
                                 onOutcomeFilterChange(
-                                    if (filter.outcomeFilter == outcome) null else outcome
+                                    if (uiState.outcomeFilter == outcome) null else outcome
                                 )
                             },
-                            label = { Text(outcome.code) },
+                            label = { Text(chipLabel) },
                             modifier = Modifier.testTag("filter_outcome_${outcome.code.lowercase()}")
                         )
                     }
@@ -165,16 +204,16 @@ fun HistoryScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
-                            selected = filter.pairFilter == null,
+                            selected = uiState.pairFilter == null,
                             onClick = { onPairFilterChange(null) },
                             label = { Text("Semua Pair") }
                         )
                     }
                     items(MarketPair.entries) { pair ->
                         FilterChip(
-                            selected = filter.pairFilter == pair,
+                            selected = uiState.pairFilter == pair,
                             onClick = {
-                                onPairFilterChange(if (filter.pairFilter == pair) null else pair)
+                                onPairFilterChange(if (uiState.pairFilter == pair) null else pair)
                             },
                             label = { Text(pair.code) }
                         )
@@ -185,7 +224,12 @@ fun HistoryScreen(
 
         if (signals.isEmpty()) {
             item {
-                EmptyHistoryCard()
+                EmptyHistoryCard(
+                    targetPair = uiState.pairFilter ?: selectedPair,
+                    targetTimeframe = selectedTimeframe,
+                    isLoading = uiState.isRunningBacktest,
+                    onRunBacktest = { onRunBacktest(uiState.pairFilter ?: selectedPair, selectedTimeframe) }
+                )
             }
         } else {
             items(signals, key = { it.id }) { signal ->
@@ -201,7 +245,14 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun PerformanceSummaryCard(stats: PerformanceStats) {
+private fun PerformanceSummaryCard(
+    stats: PerformanceStats,
+    uiState: HistoryUiState,
+    targetPair: MarketPair,
+    targetTimeframe: Timeframe,
+    onEvaluatePending: () -> Unit,
+    onRunBacktest: (MarketPair, Timeframe) -> Unit
+) {
     val winRateFraction = (stats.winRatePercent / 100.0).toFloat().coerceIn(0f, 1f)
 
     Card(
@@ -230,7 +281,7 @@ private fun PerformanceSummaryCard(stats: PerformanceStats) {
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Evaluasi otomatis & mandiri dari sinyal TP / SL / WAIT",
+                        text = "Hanya menghitung sinyal valid (CSAK, CSM, Re-entry)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -243,7 +294,9 @@ private fun PerformanceSummaryCard(stats: PerformanceStats) {
             ) {
                 StatHighlightTile(
                     label = "Win Rate",
-                    value = "${"%.1f".format(stats.winRatePercent)}%",
+                    value = if (stats.tpCount + stats.slCount > 0) {
+                        "${"%.1f".format(stats.winRatePercent)}%"
+                    } else "—",
                     accent = BullishEmerald,
                     modifier = Modifier.weight(1f)
                 )
@@ -256,7 +309,7 @@ private fun PerformanceSummaryCard(stats: PerformanceStats) {
                     modifier = Modifier.weight(1f)
                 )
                 StatHighlightTile(
-                    label = "Total Sinyal",
+                    label = "Sinyal Valid",
                     value = "${stats.totalSignals}",
                     accent = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(0.9f)
@@ -271,7 +324,8 @@ private fun PerformanceSummaryCard(stats: PerformanceStats) {
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp)),
                     color = BullishEmerald,
-                    trackColor = BearishCoral.copy(alpha = 0.25f)
+                    trackColor = if (stats.slCount > 0) BearishCoral.copy(alpha = 0.35f)
+                    else MaterialTheme.colorScheme.surfaceVariant
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -279,7 +333,58 @@ private fun PerformanceSummaryCard(stats: PerformanceStats) {
                 ) {
                     OutcomeCountChip("TP: ${stats.tpCount}", BullishEmerald)
                     OutcomeCountChip("SL: ${stats.slCount}", BearishCoral)
-                    OutcomeCountChip("WAIT: ${stats.waitCount}", WaitAmber)
+                    OutcomeCountChip("Open: ${stats.openCount}", WaitAmber)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onEvaluatePending,
+                    enabled = !uiState.isEvaluatingPending && !uiState.isRunningBacktest,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("evaluate_pending_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    if (uiState.isEvaluatingPending) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.FactCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Cek TP/SL Live", style = MaterialTheme.typography.labelMedium)
+                }
+
+                Button(
+                    onClick = { onRunBacktest(targetPair, targetTimeframe) },
+                    enabled = !uiState.isRunningBacktest && !uiState.isEvaluatingPending,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("run_backtest_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    if (uiState.isRunningBacktest) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.QueryStats,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Uji ${targetPair.code} ${targetTimeframe.code}", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -352,6 +457,7 @@ private fun SignalHistoryItemCard(
         SignalOutcome.SL -> BearishCoral
         SignalOutcome.WAIT -> WaitAmber
     }
+    val outcomeBadgeText = if (outcome == SignalOutcome.WAIT) "OPEN" else outcome.code
     val dateFormat = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
 
     Card(
@@ -384,7 +490,7 @@ private fun SignalHistoryItemCard(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = outcome.code,
+                                text = outcomeBadgeText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = outcomeColor,
                                 fontWeight = FontWeight.Bold,
@@ -430,75 +536,65 @@ private fun SignalHistoryItemCard(
                 }
             }
 
-            if (direction != SignalDirection.NEUTRAL) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Entry ${pair.formatPrice(signal.entryPrice)}",
-                        style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "SL ${pair.formatPrice(signal.stopLoss)}",
-                        style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = BearishCoral
-                    )
-                    Text(
-                        text = "TP ${pair.formatPrice(signal.takeProfit)}",
-                        style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = BullishEmerald
-                    )
-                }
-            } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
-                    text = signal.reasonSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Entry ${pair.formatPrice(signal.entryPrice)}",
+                    style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "SL ${pair.formatPrice(signal.stopLoss)}",
+                    style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = BearishCoral
+                )
+                Text(
+                    text = "TP ${pair.formatPrice(signal.takeProfit)}",
+                    style = MonoPriceStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = BullishEmerald
                 )
             }
 
-            if (direction != SignalDirection.NEUTRAL) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Evaluasi:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SignalOutcome.entries.forEach { target ->
-                        val active = outcome == target
-                        val btnColor = when (target) {
-                            SignalOutcome.TP -> BullishEmerald
-                            SignalOutcome.SL -> BearishCoral
-                            SignalOutcome.WAIT -> WaitAmber
-                        }
-                        OutlinedButton(
-                            onClick = { onUpdateOutcome(target) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("mark_${target.code.lowercase()}_${signal.id}"),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (active) btnColor.copy(alpha = 0.16f) else Color.Transparent,
-                                contentColor = if (active) btnColor else MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) btnColor else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Text(
-                                text = target.code,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Hasil:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SignalOutcome.entries.forEach { target ->
+                    val active = outcome == target
+                    val btnColor = when (target) {
+                        SignalOutcome.TP -> BullishEmerald
+                        SignalOutcome.SL -> BearishCoral
+                        SignalOutcome.WAIT -> WaitAmber
+                    }
+                    OutlinedButton(
+                        onClick = { onUpdateOutcome(target) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("mark_${target.code.lowercase()}_${signal.id}"),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (active) btnColor.copy(alpha = 0.16f) else Color.Transparent,
+                            contentColor = if (active) btnColor else MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) btnColor else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        Text(
+                            text = if (target == SignalOutcome.WAIT) "OPEN" else target.code,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -507,7 +603,12 @@ private fun SignalHistoryItemCard(
 }
 
 @Composable
-private fun EmptyHistoryCard() {
+private fun EmptyHistoryCard(
+    targetPair: MarketPair,
+    targetTimeframe: Timeframe,
+    isLoading: Boolean,
+    onRunBacktest: () -> Unit
+) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
@@ -515,7 +616,7 @@ private fun EmptyHistoryCard() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(28.dp),
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -526,14 +627,26 @@ private fun EmptyHistoryCard() {
                 tint = MaterialTheme.colorScheme.primary
             )
             Text(
-                text = "Belum Ada Histori Sinyal",
+                text = "Belum Ada Sinyal Valid Tercatat",
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = "Setiap kali Anda memindai pasar di tab Scanner atau lewat pemantau 24/7, sinyal CSAK, CSM, Reentry, dan WAIT akan tercatat otomatis di sini.",
+                text = "Status WAIT tidak lagi dicatat sebagai posisi agar Win Rate akurat. Tekan tombol di bawah untuk menguji sinyal BBMA pada data candle historis ${targetPair.code} (${targetTimeframe.code}).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Button(
+                onClick = onRunBacktest,
+                enabled = !isLoading
+            ) {
+                Icon(
+                    imageVector = Icons.Default.QueryStats,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Validasi Historis ${targetPair.code} Sekarang")
+            }
         }
     }
 }

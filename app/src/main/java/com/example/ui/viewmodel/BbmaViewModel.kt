@@ -6,12 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.MonitorSettings
 import com.example.data.local.SignalEntity
 import com.example.data.repository.BbmaRepository
+import com.example.domain.TradingViewBotConfig
 import com.example.model.BbmaSetupType
 import com.example.model.LiveScanResult
 import com.example.model.MarketPair
 import com.example.model.MarketSessionHelper
 import com.example.model.MarketSessionStatus
 import com.example.model.PerformanceStats
+import com.example.model.SignalDirection
 import com.example.model.SignalOutcome
 import com.example.model.Timeframe
 import com.example.worker.MonitorScheduler
@@ -41,9 +43,12 @@ data class ScannerUiState(
     val showEma50: Boolean = true
 )
 
-data class HistoryFilterState(
+data class HistoryUiState(
     val outcomeFilter: SignalOutcome? = null,
-    val pairFilter: MarketPair? = null
+    val pairFilter: MarketPair? = null,
+    val isEvaluatingPending: Boolean = false,
+    val isRunningBacktest: Boolean = false,
+    val statusBanner: String? = null
 )
 
 class BbmaViewModel(application: Application) : AndroidViewModel(application) {
@@ -53,8 +58,11 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
     private val _scannerState = MutableStateFlow(ScannerUiState())
     val scannerState: StateFlow<ScannerUiState> = _scannerState.asStateFlow()
 
-    private val _historyFilter = MutableStateFlow(HistoryFilterState())
-    val historyFilter: StateFlow<HistoryFilterState> = _historyFilter.asStateFlow()
+    private val _historyUiState = MutableStateFlow(HistoryUiState())
+    val historyUiState: StateFlow<HistoryUiState> = _historyUiState.asStateFlow()
+
+    private val _tvBotConfig = MutableStateFlow(TradingViewBotConfig())
+    val tvBotConfig: StateFlow<TradingViewBotConfig> = _tvBotConfig.asStateFlow()
 
     private val _tooltipSetup = MutableStateFlow<BbmaSetupType?>(null)
     val tooltipSetup: StateFlow<BbmaSetupType?> = _tooltipSetup.asStateFlow()
@@ -64,19 +72,24 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredSignals: StateFlow<List<SignalEntity>> = combine(
         repository.allSignals,
-        _historyFilter
+        _historyUiState
     ) { signals, filter ->
-        signals.filter { sig ->
-            val matchOutcome = filter.outcomeFilter == null || sig.outcomeCode == filter.outcomeFilter.code
-            val matchPair = filter.pairFilter == null || sig.pairCode == filter.pairFilter.code
-            matchOutcome && matchPair
-        }
+        signals
+            .filter { it.directionCode != SignalDirection.NEUTRAL.name && it.setupTypeCode != BbmaSetupType.WAIT.code }
+            .filter { sig ->
+                val matchOutcome = filter.outcomeFilter == null || sig.outcomeCode == filter.outcomeFilter.code
+                val matchPair = filter.pairFilter == null || sig.pairCode == filter.pairFilter.code
+                matchOutcome && matchPair
+            }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val monitorSettings: StateFlow<MonitorSettings> = repository.monitorSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MonitorSettings())
 
     init {
+        viewModelScope.launch {
+            repository.cleanupNeutralWaitLogs()
+        }
         refreshCurrentPair()
     }
 
@@ -117,7 +130,12 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
                     sessionStatus = MarketSessionHelper.currentStatus()
                 )
             }
-            val result = repository.fetchAndAnalyze(pair, timeframe, recordSignal = true)
+            val result = repository.fetchAndAnalyze(
+                pair = pair,
+                timeframe = timeframe,
+                recordSignal = true,
+                includeMtfValidation = true
+            )
             result.fold(
                 onSuccess = { scan ->
                     _scannerState.update { state ->
@@ -155,7 +173,12 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val results = MarketPair.entries.map { pair ->
                 async {
-                    pair to repository.fetchAndAnalyze(pair, timeframe, recordSignal = true)
+                    pair to repository.fetchAndAnalyze(
+                        pair = pair,
+                        timeframe = timeframe,
+                        recordSignal = true,
+                        includeMtfValidation = (pair == currentPair)
+                    )
                 }
             }.awaitAll()
 
@@ -186,6 +209,56 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun evaluateAllPendingSignals() {
+        viewModelScope.launch {
+            _historyUiState.update { it.copy(isEvaluatingPending = true, statusBanner = null) }
+            val result = repository.evaluateAllPendingSignals()
+            result.fold(
+                onSuccess = { resolved ->
+                    val msg = if (resolved > 0) {
+                        "Selesai: $resolved sinyal berhasil terdeteksi menyentuh TP/SL dan Win Rate diperbarui."
+                    } else {
+                        "Semua sinyal aktif sudah dicek terhadap harga pasar terbaru (belum ada yang menyentuh TP/SL)."
+                    }
+                    _historyUiState.update { it.copy(isEvaluatingPending = false, statusBanner = msg) }
+                },
+                onFailure = { err ->
+                    _historyUiState.update {
+                        it.copy(
+                            isEvaluatingPending = false,
+                            statusBanner = "Gagal mengecek harga pasar: ${err.localizedMessage ?: "cek koneksi"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun runRealMarketBacktest(pair: MarketPair, timeframe: Timeframe) {
+        viewModelScope.launch {
+            _historyUiState.update { it.copy(isRunningBacktest = true, statusBanner = null) }
+            val result = repository.syncHistoricalBacktest(pair, timeframe)
+            result.fold(
+                onSuccess = { added ->
+                    val msg = "Validasi historis ${pair.code} (${timeframe.code}) selesai: $added sinyal baru diverifikasi dari candle OHLC asli."
+                    _historyUiState.update { it.copy(isRunningBacktest = false, statusBanner = msg) }
+                },
+                onFailure = { err ->
+                    _historyUiState.update {
+                        it.copy(
+                            isRunningBacktest = false,
+                            statusBanner = err.localizedMessage ?: "Gagal memuat histori candle pasar."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateTvBotConfig(transform: (TradingViewBotConfig) -> TradingViewBotConfig) {
+        _tvBotConfig.update(transform)
+    }
+
     fun openTooltip(setupType: BbmaSetupType) {
         _tooltipSetup.value = setupType
     }
@@ -195,11 +268,11 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setOutcomeFilter(outcome: SignalOutcome?) {
-        _historyFilter.update { it.copy(outcomeFilter = outcome) }
+        _historyUiState.update { it.copy(outcomeFilter = outcome) }
     }
 
     fun setPairFilter(pair: MarketPair?) {
-        _historyFilter.update { it.copy(pairFilter = pair) }
+        _historyUiState.update { it.copy(pairFilter = pair) }
     }
 
     fun updateSignalOutcome(signalId: Long, outcome: SignalOutcome) {
@@ -217,6 +290,7 @@ class BbmaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearHistory() {
         viewModelScope.launch {
             repository.clearHistory()
+            _historyUiState.update { it.copy(statusBanner = null) }
         }
     }
 

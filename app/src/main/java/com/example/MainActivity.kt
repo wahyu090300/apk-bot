@@ -110,9 +110,10 @@ fun BbmaProApp(
 
     val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
     val historySignals by viewModel.filteredSignals.collectAsStateWithLifecycle()
-    val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
+    val historyUiState by viewModel.historyUiState.collectAsStateWithLifecycle()
     val performanceStats by viewModel.performanceStats.collectAsStateWithLifecycle()
     val monitorSettings by viewModel.monitorSettings.collectAsStateWithLifecycle()
+    val tvBotConfig by viewModel.tvBotConfig.collectAsStateWithLifecycle()
     val activeTooltip by viewModel.tooltipSetup.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -273,9 +274,13 @@ fun BbmaProApp(
                             HistoryScreen(
                                 signals = historySignals,
                                 stats = performanceStats,
-                                filter = historyFilter,
+                                uiState = historyUiState,
+                                selectedPair = scannerState.selectedPair,
+                                selectedTimeframe = scannerState.selectedTimeframe,
                                 onOutcomeFilterChange = viewModel::setOutcomeFilter,
                                 onPairFilterChange = viewModel::setPairFilter,
+                                onEvaluatePending = viewModel::evaluateAllPendingSignals,
+                                onRunBacktest = viewModel::runRealMarketBacktest,
                                 onUpdateOutcome = viewModel::updateSignalOutcome,
                                 onDeleteSignal = viewModel::deleteSignal,
                                 onClearAll = viewModel::clearHistory,
@@ -285,6 +290,8 @@ fun BbmaProApp(
                         composable<MonitorRoute> {
                             MonitorScreen(
                                 settings = monitorSettings,
+                                tvBotConfig = tvBotConfig,
+                                onUpdateTvBotConfig = viewModel::updateTvBotConfig,
                                 onToggleMonitor = viewModel::toggleBackgroundMonitor,
                                 onSelectInterval = viewModel::setMonitorInterval,
                                 onSelectTimeframe = viewModel::setMonitorTimeframe,

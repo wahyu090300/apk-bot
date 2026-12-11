@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.domain.BbmaEngine
+import com.example.domain.PineScriptGenerator
+import com.example.domain.TradingViewBotConfig
 import com.example.model.BbmaSetupType
 import com.example.model.Candle
 import com.example.model.MarketPair
@@ -17,7 +19,7 @@ class BbmaEngineTest {
 
     @Test
     fun resampleTo4H_aggregatesFourHourlyCandlesCorrectly() {
-        val baseBucket = 1000L * 14_400L // aligned to 4H bucket boundary
+        val baseBucket = 1000L * 14_400L
         val hourly = listOf(
             Candle(baseBucket + 0L, 1.1000, 1.1020, 1.0990, 1.1010, 100),
             Candle(baseBucket + 3600L, 1.1010, 1.1050, 1.1000, 1.1030, 150),
@@ -36,7 +38,7 @@ class BbmaEngineTest {
     }
 
     @Test
-    fun calculateIndicators_computesBb20Ma5Ma10AndEma50() {
+    fun calculateIndicators_computesBb20Lwma5Lwma10AndEma50() {
         val candles = (0 until 60).map { i ->
             val price = 2600.0 + i * 0.5
             Candle(
@@ -79,8 +81,8 @@ class BbmaEngineTest {
     }
 
     @Test
-    fun checkOutcomeAgainstCandles_detectsTpAndSlChronologically() {
-        val createdMillis = 1_700_000_000L * 1000L
+    fun checkOutcomeAgainstCandles_detectsTpAndSlChronologicallyUsingCandleTimestamp() {
+        val signalCandleSec = 1_700_000_000L
         val candlesTpFirst = listOf(
             Candle(1_700_003_600L, 2650.0, 2665.0, 2648.0, 2662.0, 100),
             Candle(1_700_007_200L, 2662.0, 2664.0, 2630.0, 2635.0, 100)
@@ -89,7 +91,7 @@ class BbmaEngineTest {
             direction = SignalDirection.BUY,
             stopLoss = 2640.0,
             takeProfit = 2660.0,
-            createdAtMillis = createdMillis,
+            signalCandleTimestampSec = signalCandleSec,
             candles = candlesTpFirst
         )
         assertEquals(SignalOutcome.TP, tpOutcome)
@@ -101,9 +103,21 @@ class BbmaEngineTest {
             direction = SignalDirection.BUY,
             stopLoss = 2640.0,
             takeProfit = 2660.0,
-            createdAtMillis = createdMillis,
+            signalCandleTimestampSec = signalCandleSec,
             candles = candlesSlFirst
         )
         assertEquals(SignalOutcome.SL, slOutcome)
+    }
+
+    @Test
+    fun pineScriptGenerator_includesNonRepaintingLwmaAndMtfRules() {
+        val script = PineScriptGenerator.generate(
+            TradingViewBotConfig(htfTimeframe = "240", riskReward = 2.5)
+        )
+        assertTrue(script.contains("//@version=6"))
+        assertTrue(script.contains("ta.wma(high, 5)"))
+        assertTrue(script.contains("barstate.isconfirmed"))
+        assertTrue(script.contains("lookahead=barmerge.lookahead_off"))
+        assertTrue(script.contains("2.5"))
     }
 }

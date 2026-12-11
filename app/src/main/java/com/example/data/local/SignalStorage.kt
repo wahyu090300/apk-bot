@@ -40,9 +40,17 @@ interface SignalDao {
 
     @Query(
         "SELECT * FROM signals WHERE pairCode = :pairCode AND timeframeCode = :timeframeCode " +
-            "ORDER BY createdAtMillis DESC LIMIT 1"
+            "AND candleTimestampSec = :candleTs AND directionCode = :directionCode LIMIT 1"
     )
-    suspend fun getLatestForPairAndTimeframe(pairCode: String, timeframeCode: String): SignalEntity?
+    suspend fun findDuplicateSignal(
+        pairCode: String,
+        timeframeCode: String,
+        candleTs: Long,
+        directionCode: String
+    ): SignalEntity?
+
+    @Query("DELETE FROM signals WHERE directionCode = 'NEUTRAL' OR setupTypeCode = 'WAIT'")
+    suspend fun deleteNeutralWaitLogs(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSignal(signal: SignalEntity): Long

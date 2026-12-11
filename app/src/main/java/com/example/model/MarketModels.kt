@@ -35,10 +35,17 @@ enum class Timeframe(
     val yahooRange: String,
     val needs4HResample: Boolean = false
 ) {
-    M15("M15", "15 Menit", "15m", "5d"),
-    H1("H1", "1 Jam", "1h", "1mo"),
+    M15("M15", "15 Menit", "15m", "15d"),
+    H1("H1", "1 Jam", "1h", "2mo"),
     H4("H4", "4 Jam", "1h", "3mo", needs4HResample = true),
     D1("D1", "Harian", "1d", "1y");
+
+    fun lowerTimeframe(): Timeframe? = when (this) {
+        D1 -> H4
+        H4 -> H1
+        H1 -> M15
+        M15 -> null
+    }
 
     companion object {
         fun fromCode(code: String): Timeframe = entries.firstOrNull { it.code == code } ?: H1
@@ -59,11 +66,11 @@ data class BbmaCandle(
     val bbTop: Double?,
     val bbMid: Double?,
     val bbLow: Double?,
-    val ma5High: Double?,
-    val ma5Low: Double?,
-    val ma10High: Double?,
-    val ma10Low: Double?,
-    val ema50: Double?
+    val ma5High: Double?,   // LWMA 5 High (BBMA Oma Ally)
+    val ma5Low: Double?,    // LWMA 5 Low (BBMA Oma Ally)
+    val ma10High: Double?,  // LWMA 10 High (BBMA Oma Ally)
+    val ma10Low: Double?,   // LWMA 10 Low (BBMA Oma Ally)
+    val ema50: Double?      // EMA 50 Close
 )
 
 enum class BbmaSetupType(
@@ -77,11 +84,11 @@ enum class BbmaSetupType(
         code = "CSAK",
         shortTitle = "Candlestick Arah Kukuh",
         fullTitle = "CSAK — Candlestick Arah Kukuh",
-        definition = "Candle yang berhasil close menembus Mid BB sekaligus melewati MA5 dan MA10 High/Low. Menandakan perubahan momentum awal menuju arah baru.",
+        definition = "Candle yang berhasil close menembus Mid BB sekaligus melewati LWMA 5 dan LWMA 10 High/Low. Menandakan perubahan momentum awal menuju arah baru.",
         validationChecklist = listOf(
-            "Body candle close di atas Mid BB + MA5/10 High (Buy) atau di bawah Mid BB + MA5/10 Low (Sell).",
+            "Body candle close di atas Mid BB + LWMA 5/10 High (Buy) atau di bawah Mid BB + LWMA 5/10 Low (Sell).",
             "Paling kuat jika muncul setelah fase Extreme dan MHV.",
-            "Konfirmasi terbaik menunggu pullback Reentry ke area MA5/MA10 sebelum masuk posisi penuh."
+            "Setelah CSAK muncul, tandai zona LWMA 5/10 untuk peluang Re-entry paling valid."
         )
     ),
     CSM(
@@ -91,30 +98,30 @@ enum class BbmaSetupType(
         definition = "Candle dengan kekuatan penuh yang close menembus Top BB (Buy) atau Low BB (Sell). Menunjukkan dorongan tren dominan sedang berlangsung.",
         validationChecklist = listOf(
             "Body candle close jelas di luar Top BB (Buy) atau di luar Low BB (Sell).",
-            "BB mulai mengembang (tidak mendatar/flat).",
-            "Jangan kejar harga saat candle sudah terlalu jauh; tunggu Reentry di MA5/MA10."
+            "Bollinger Band mulai mengembang (bukan flat/mendatar).",
+            "Jangan kejar harga saat candle jauh di luar BB; tunggu pullback ke zona Re-entry LWMA 5/10."
         )
     ),
     REENTRY(
         code = "REENTRY",
-        shortTitle = "Setup Reentry Tren",
-        fullTitle = "Reentry — Peluang Masuk Mengikuti Tren",
-        definition = "Setup paling aman dalam BBMA Oma Ally: harga melakukan koreksi menyentuh area MA5/MA10 setelah muncul CSAK atau CSM, lalu memantul kembali searah tren utama.",
+        shortTitle = "Area Re-entry Valid",
+        fullTitle = "Re-entry — Area Masuk Tren Paling Valid",
+        definition = "Setup probabilitas tertinggi di BBMA Oma Ally: setelah CSM atau CSAK muncul, harga melakukan koreksi menyentuh zona LWMA 5/10 tanpa menembus balik Mid BB, lalu menolak searah tren.",
         validationChecklist = listOf(
-            "Wajib didahului CSAK atau CSM searah pada beberapa candle sebelumnya.",
-            "Harga retest area MA5/MA10 Low (Buy) atau MA5/MA10 High (Sell) tanpa menembus balik Mid BB.",
-            "Didukung konfluensi arah EMA 50 untuk akurasi dan rasio Risk:Reward optimal."
+            "Wajib didahului CSM atau CSAK searah pada 1–8 candle sebelumnya.",
+            "Harga retest zona LWMA 5/10 Low (Buy) atau LWMA 5/10 High (Sell) dan close tetap di sisi Mid BB yang benar.",
+            "Validitas tertinggi jika dikonfirmasi Multi-Timeframe (MTF) searah di timeframe lebih kecil & EMA 50 mendukung."
         )
     ),
     WAIT(
         code = "WAIT",
         shortTitle = "Tunggu Konfirmasi",
-        fullTitle = "WAIT — Pasar Belum Valid / Berisiko",
-        definition = "Status WAIT muncul saat struktur BBMA tidak memenuhi syarat entry yang sehat, seperti pasar sideways sempit (BB flat), sinyal saling bertentangan, atau rasio Risk:Reward di bawah 1:1.5.",
+        fullTitle = "WAIT — Pasar Belum Valid / Sideways",
+        definition = "Status WAIT muncul saat struktur BBMA tidak memenuhi syarat entry yang sehat, seperti BB mendatar ketat (konsolidasi) atau harga di tengah band tanpa konfirmasi CSAK/CSM/Re-entry.",
         validationChecklist = listOf(
             "Melindungi modal dari whipsaw saat konsolidasi atau menjelang berita besar.",
-            "Tunggu hingga muncul CSAK atau CSM baru yang menutup jelas di luar area Mid/Outer BB.",
-            "Dalam trading profesional, tidak mengambil posisi (WAIT) juga merupakan keputusan posisi."
+            "Tunggu candle close membentuk CSAK/CSM baru atau masuk kembali ke zona LWMA 5/10.",
+            "Sinyal WAIT tidak dihitung sebagai posisi kalah/menang pada Win Rate."
         )
     );
 
@@ -134,7 +141,7 @@ enum class SignalDirection(val label: String) {
 }
 
 enum class SignalOutcome(val code: String, val label: String) {
-    WAIT("WAIT", "WAIT / Proses"),
+    WAIT("WAIT", "Berjalan (Open)"),
     TP("TP", "Take Profit"),
     SL("SL", "Stop Loss");
 
@@ -142,6 +149,12 @@ enum class SignalOutcome(val code: String, val label: String) {
         fun fromCode(code: String): SignalOutcome = entries.firstOrNull { it.code == code } ?: WAIT
     }
 }
+
+data class MtfValidationInfo(
+    val lowerTimeframe: Timeframe,
+    val isConfirmed: Boolean,
+    val detail: String
+)
 
 data class LiveScanResult(
     val pair: MarketPair,
@@ -155,17 +168,34 @@ data class LiveScanResult(
     val stopLoss: Double,
     val takeProfit: Double,
     val riskReward: Double,
+    val reentryZoneLow: Double? = null,
+    val reentryZoneHigh: Double? = null,
+    val mtfValidation: MtfValidationInfo? = null,
+    val validityScore: Int = 0, // 0..100 confluence score
     val reasonSummary: String,
     val cautionNotice: String?,
     val candleTimestampSec: Long,
     val fetchedAtMillis: Long
 )
 
+data class BacktestSignalSummary(
+    val candleTimestampSec: Long,
+    val setupType: BbmaSetupType,
+    val direction: SignalDirection,
+    val entryPrice: Double,
+    val stopLoss: Double,
+    val takeProfit: Double,
+    val riskReward: Double,
+    val outcome: SignalOutcome,
+    val reasonSummary: String
+)
+
 data class PerformanceStats(
-    val totalSignals: Int = 0,
+    val totalSignals: Int = 0,       // Actionable trade signals (CSAK / CSM / REENTRY)
     val tpCount: Int = 0,
     val slCount: Int = 0,
-    val waitCount: Int = 0,
+    val openCount: Int = 0,          // Actionable signals still running (WAIT outcome)
+    val neutralWaitCount: Int = 0,   // Legacy or non-trade WAIT logs
     val winRatePercent: Double = 0.0,
     val averageRiskReward: Double = 0.0
 )
